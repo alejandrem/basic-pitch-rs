@@ -113,7 +113,7 @@ checksum = "9e1b586273c5702936fe7b7d6896644d8be71e6314cfe09d3167c95f712589e8"
 
 [[package]]
 name = "basic-pitch"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "basic-pitch-audio-preprocess",
  "basic-pitch-cqt",
@@ -128,7 +128,7 @@ dependencies = [
 
 [[package]]
 name = "basic-pitch-audio-io"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "symphonia",
  "thiserror 2.0.21",
@@ -137,7 +137,7 @@ dependencies = [
 
 [[package]]
 name = "basic-pitch-audio-preprocess"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "basic-pitch-audio-io",
  "basic-pitch-reference-npy",
@@ -149,7 +149,7 @@ dependencies = [
 
 [[package]]
 name = "basic-pitch-cqt"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "candle-core",
  "safetensors",
@@ -161,7 +161,7 @@ dependencies = [
 
 [[package]]
 name = "basic-pitch-midi-io"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "midly",
  "serde",
@@ -170,7 +170,7 @@ dependencies = [
 
 [[package]]
 name = "basic-pitch-model"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "basic-pitch-audio-io",
  "basic-pitch-audio-preprocess",
@@ -187,7 +187,7 @@ dependencies = [
 
 [[package]]
 name = "basic-pitch-reference-npy"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "tempfile",
  "thiserror 2.0.21",
@@ -195,7 +195,7 @@ dependencies = [
 
 [[package]]
 name = "basic-pitch-transcription"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "basic-pitch-audio-io",
  "basic-pitch-audio-preprocess",
@@ -217,7 +217,7 @@ dependencies = [
 
 [[package]]
 name = "basic-pitch-validation"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "thiserror 2.0.21",
 ]
