@@ -12,7 +12,7 @@
 use std::path::{Path, PathBuf};
 
 use basic_pitch_transcription::Transcriber;
-use midly::{MidiMessage, Smf, TrackEventKind};
+use midly::{MetaMessage, MidiMessage, Smf, TrackEventKind};
 
 mod common;
 use common::{omitir, vocadito_path};
@@ -88,4 +88,40 @@ fn load_with_device_funciona_y_device_es_cpu() {
     )
     .expect("modelo");
     assert!(transcriptor.device().is_cpu());
+}
+
+/// Regresion e2e: el MIDI que sale del pipeline completo
+/// (audio -> ... -> `MidiWriter`) debe cerrar cada track con
+/// EndOfTrack (`FF 2F 00`). Sin ese evento, lectores estrictos como
+/// MuseScore rechazan el archivo con "unexpected EOF", aunque
+/// `midly` lo lea sin problemas.
+#[test]
+fn la_transcripcion_e2e_cierra_cada_track_con_end_of_track() {
+    if skip_si_faltan() {
+        return;
+    }
+    let raiz = repo_root();
+    let transcriptor =
+        Transcriber::load(&raiz.join("models/basic-pitch/icassp-2022")).expect("modelo");
+
+    let resultado = transcriptor
+        .transcribe(&vocadito_path())
+        .expect("transcripcion");
+
+    assert!(
+        resultado.midi_data.ends_with(&[0xFF, 0x2F, 0x00]),
+        "el MIDI e2e no termina en FF 2F 00"
+    );
+
+    let smf = Smf::parse(&resultado.midi_data).expect("MIDI invalido");
+    assert!(!smf.tracks.is_empty(), "el MIDI e2e no tiene tracks");
+    for (i, track) in smf.tracks.iter().enumerate() {
+        assert!(
+            matches!(
+                track.last().map(|e| &e.kind),
+                Some(TrackEventKind::Meta(MetaMessage::EndOfTrack))
+            ),
+            "el track {i} del MIDI e2e no termina en EndOfTrack"
+        );
+    }
 }

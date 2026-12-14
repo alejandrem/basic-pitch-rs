@@ -336,6 +336,8 @@ impl MidiWriter {
 
         // Se ordenan los eventos por tiempo dentro de cada track y se
         // convierten a deltas relativos, que es lo que exige el formato MIDI.
+        // Cada track termina con EndOfTrack (`FF 2F 00`): midly no lo
+        // agrega al escribir y los lectores estrictos lo exigen al EOF.
         let mut tracks_out: Vec<Track<'static>> = Vec::new();
         for mut events in tracks {
             events.sort_by_key(|(tick, _)| *tick);
@@ -349,6 +351,10 @@ impl MidiWriter {
                     kind: event,
                 });
             }
+            track.push(TrackEvent {
+                delta: u28::new(0),
+                kind: TrackEventKind::Meta(MetaMessage::EndOfTrack),
+            });
             tracks_out.push(track);
         }
 
@@ -468,5 +474,72 @@ mod tests {
             }
         }
         assert!(encontrado);
+    }
+
+    #[test]
+    fn cada_track_termina_en_end_of_track() {
+        // Sin el `FF 2F 00` final, MuseScore rechaza el archivo con
+        // "unexpected EOF" aunque midly lo lea sin problemas.
+        let notes = vec![
+            NoteEvent::new(0.0, 1.0, 60, 100),
+            NoteEvent::new(0.5, 1.5, 64, 90),
+        ];
+        let writer = MidiWriter::new();
+        let smf = writer.build(&notes).unwrap();
+        assert!(!smf.tracks.is_empty());
+        for (i, track) in smf.tracks.iter().enumerate() {
+            assert!(
+                matches!(
+                    track.last().map(|e| &e.kind),
+                    Some(TrackEventKind::Meta(MetaMessage::EndOfTrack))
+                ),
+                "el track {i} no termina en EndOfTrack"
+            );
+        }
+    }
+
+    #[test]
+    fn end_of_track_tambien_sin_notas_y_con_varios_tracks() {
+        // Sin notas: el unico track igual debe cerrar con EndOfTrack.
+        let writer = MidiWriter::new();
+        let sin_notas: Vec<NoteEvent> = Vec::new();
+        let smf = writer.build(&sin_notas).unwrap();
+        assert_eq!(smf.tracks.len(), 1);
+        assert!(
+            matches!(
+                smf.tracks[0].last().map(|e| &e.kind),
+                Some(TrackEventKind::Meta(MetaMessage::EndOfTrack))
+            ),
+            "el track sin notas no termina en EndOfTrack"
+        );
+
+        // Con pitch bends multiples hay varios tracks (algunos vacios):
+        // todos deben cerrar con EndOfTrack.
+        let notes = vec![
+            NoteEvent::new(0.0, 1.0, 60, 100),
+            NoteEvent::new(0.0, 1.0, 61, 100),
+        ];
+        let writer = MidiWriter::new().with_multiple_pitch_bends(true);
+        let smf = writer.build(&notes).unwrap();
+        assert!(smf.tracks.len() > 1, "se esperaban varios tracks");
+        for (i, track) in smf.tracks.iter().enumerate() {
+            assert!(
+                matches!(
+                    track.last().map(|e| &e.kind),
+                    Some(TrackEventKind::Meta(MetaMessage::EndOfTrack))
+                ),
+                "el track {i} no termina en EndOfTrack"
+            );
+        }
+    }
+
+    #[test]
+    fn los_bytes_serializados_terminan_en_ff_2f_00() {
+        let notes = vec![NoteEvent::new(0.0, 1.0, 60, 100)];
+        let bytes = MidiWriter::new().to_bytes(&notes).unwrap();
+        assert!(
+            bytes.ends_with(&[0xFF, 0x2F, 0x00]),
+            "el MIDI serializado no termina en FF 2F 00"
+        );
     }
 }
