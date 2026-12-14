@@ -4,10 +4,11 @@ use std::path::Path;
 
 use basic_pitch_audio_io::decode_file;
 use basic_pitch_audio_preprocess::{
-    resample, to_mono, AudioWindows, AUDIO_N_SAMPLES, AUDIO_SAMPLE_RATE, FFT_HOP, HOP_SIZE,
+    resample, to_mono, AudioWindows, Window, AUDIO_N_SAMPLES, AUDIO_SAMPLE_RATE, FFT_HOP, HOP_SIZE,
 };
 use basic_pitch_model::BasicPitchModel;
 use candle_core::{Device, Tensor};
+use rayon::prelude::*;
 
 use crate::note_detection::{output_to_notes_polyphonic, NoteEvent, N_NOTES};
 use crate::pitch_bend::PitchBendEstimator;
@@ -67,8 +68,8 @@ pub enum TranscriptionError {
     #[error("forma inesperada en la salida del modelo: {0}")]
     UnexpectedShape(String),
 
-    /// Se pidio un dispositivo de ejecucion que esta version no soporta.
-    #[error("dispositivo no soportado: {0} (la implementacion actual es CPU-only)")]
+    /// Se pidio un dispositivo de ejecucion que esta compilacion no soporta.
+    #[error("dispositivo no soportado: {0}")]
     UnsupportedDevice(String),
 }
 
@@ -118,24 +119,35 @@ impl Transcriber {
     }
 
     /// Carga el modelo desde un directorio y crea el transcriptor.
+    ///
+    /// La variable de entorno `BASIC_PITCH_DEVICE` permite elegir el
+    /// dispositivo: `cpu` (por defecto), `cuda` o `cuda:0`. Para CUDA hay que
+    /// compilar con `--features cuda`.
     pub fn load(model_dir: &Path) -> Result<Self, TranscriptionError> {
-        let model = basic_pitch_model::load_model(model_dir)?;
+        match std::env::var("BASIC_PITCH_DEVICE") {
+            Ok(name) if !name.is_empty() && name != "cpu" => {
+                Self::load_with_device_name(model_dir, &name)
+            }
+            _ => {
+                let model = basic_pitch_model::load_model(model_dir)?;
+                Ok(Self::new(model, InferenceConfig::default()))
+            }
+        }
+    }
+
+    /// Carga el modelo indicando el dispositivo de ejecucion.
+    ///
+    /// `Device::Cuda` solo existe si Candle se compiló con `--features cuda`;
+    /// en otro caso el llamante ni siquiera puede construir el dispositivo.
+    pub fn load_with_device(model_dir: &Path, device: Device) -> Result<Self, TranscriptionError> {
+        let model = basic_pitch_model::load_model_with_device(model_dir, device)?;
         Ok(Self::new(model, InferenceConfig::default()))
     }
 
-    /// Carga el modelo desde un directorio, indicando el dispositivo de
-    /// ejecucion.
-    ///
-    /// La implementacion actual es CPU-only: la firma se mantiene estable
-    /// (Fase 12) para cuando exista un backend acelerado de Candle. Mientras
-    /// tanto, un dispositivo distinto de la CPU devuelve
-    /// [`TranscriptionError::UnsupportedDevice`] en vez de ejecutarse en la
-    /// CPU sin avisar.
-    pub fn load_with_device(model_dir: &Path, device: Device) -> Result<Self, TranscriptionError> {
-        if !device.is_cpu() {
-            return Err(TranscriptionError::UnsupportedDevice(format!("{device:?}")));
-        }
-        Self::load(model_dir)
+    /// Carga el modelo a partir del nombre del dispositivo (`cpu`, `cuda`,
+    /// `cuda:0`). Pensado para variables de entorno y configuracion.
+    pub fn load_with_device_name(model_dir: &Path, name: &str) -> Result<Self, TranscriptionError> {
+        Self::load_with_device(model_dir, parse_device(name)?)
     }
 
     /// Transcribe un archivo de audio.
@@ -220,15 +232,50 @@ impl Transcriber {
         let n_frames = expected_frames(windows.original_length(), HOP_SIZE);
         let mut reconstruccion = ModelUnwrapper::new(n_frames, N_OVERLAPPING_FRAMES);
 
-        for ventana in windows.iter() {
-            // El frontend acustico produce la representacion armonica en
-            // NCHW: `(1, 8, 172, 264)`.
-            let armonica = self.model.frontend.forward(&ventana.samples)?;
-            let salida = self.model.forward(&armonica)?;
-            reconstruccion.push(&salida)?;
+        if self.model.device.is_cpu() && windows.len() > 1 {
+            // Cada ventana es independiente. Se procesan en tandas del tamano
+            // del pool: paraleliza sin acumular todas las salidas a la vez
+            // (la reconstruccion ya conserva ~244 KiB por ventana).
+            let chunk = rayon::current_num_threads().max(1);
+            for start in (0..windows.len()).step_by(chunk) {
+                let end = (start + chunk).min(windows.len());
+                let salidas: Vec<Result<basic_pitch_model::ModelOutput, TranscriptionError>> =
+                    (start..end)
+                        .into_par_iter()
+                        .map(|index| self.run_window(&windows.window(index)))
+                        .collect();
+                for salida in salidas {
+                    reconstruccion.push(&salida?)?;
+                }
+            }
+        } else {
+            // GPU: se agrupan ventanas en un solo forward para amortizar los
+            // lanzamientos de kernels y las transferencias.
+            for start in (0..windows.len()).step_by(GPU_BATCH_WINDOWS) {
+                let end = (start + GPU_BATCH_WINDOWS).min(windows.len());
+                let batch = end - start;
+                let mut samples = Vec::with_capacity(batch * AUDIO_N_SAMPLES);
+                for index in start..end {
+                    samples.extend_from_slice(&windows.window(index).samples);
+                }
+                let armonica = self.model.frontend.forward_batch(&samples, batch)?;
+                let salida = self.model.forward(&armonica)?;
+                for offset in 0..batch {
+                    reconstruccion.push(&take_batch(&salida, offset)?)?;
+                }
+            }
         }
 
         Ok(reconstruccion.finish()?)
+    }
+
+    /// Una ventana completa: frontend acustico + red neuronal.
+    fn run_window(
+        &self,
+        ventana: &Window,
+    ) -> Result<basic_pitch_model::ModelOutput, TranscriptionError> {
+        let armonica = self.model.frontend.forward(&ventana.samples)?;
+        Ok(self.model.forward(&armonica)?)
     }
 
     /// Convierte las predicciones en eventos de nota.
@@ -271,7 +318,14 @@ impl Transcriber {
         //
         // El estimador trabaja con la matriz de contornos por FILAS (una
         // por frame), asi que se construye desde la salida reconstruida.
-        let contornos = a_filas(&predictions.contour, basic_pitch_cqt::N_FREQ_BINS_CONTOURS)?;
+        let contornos = a_vec(&predictions.contour)?;
+        if contornos.len() % basic_pitch_cqt::N_FREQ_BINS_CONTOURS != 0 {
+            return Err(TranscriptionError::UnexpectedShape(format!(
+                "contour tiene {} valores, que no es múltiplo de {}",
+                contornos.len(),
+                basic_pitch_cqt::N_FREQ_BINS_CONTOURS
+            )));
+        }
         let estimador = PitchBendEstimator::default();
 
         // Las notas con sus bends, en el formato que espera el upstream:
@@ -292,8 +346,13 @@ impl Transcriber {
                 // `get_pitch_bends`. La conversion a ticks de MIDI
                 // ocurre al escribir el fichero, que es donde la hace el
                 // upstream tambien (`note_events_to_midi`).
-                let shifts =
-                    estimador.estimate(&contornos, nota.start_frame, nota.end_frame, nota.pitch);
+                let shifts = estimador.estimate(
+                    &contornos,
+                    basic_pitch_cqt::N_FREQ_BINS_CONTOURS,
+                    nota.start_frame,
+                    nota.end_frame,
+                    nota.pitch,
+                );
                 let bends = if shifts.is_empty() {
                     None
                 } else {
@@ -319,21 +378,70 @@ impl Transcriber {
 type NotaConBend = (f64, f64, u8, f32, Option<Vec<i16>>);
 
 /// Aplana un tensor a un vector `f32` en orden row-major.
+/// Traduce un nombre de dispositivo a [`Device`].
+fn parse_device(name: &str) -> Result<Device, TranscriptionError> {
+    match name {
+        "cpu" => Ok(Device::Cpu),
+        "cuda" | "cuda:0" => {
+            #[cfg(feature = "cuda")]
+            {
+                Device::new_cuda(0).map_err(TranscriptionError::Candle)
+            }
+            #[cfg(not(feature = "cuda"))]
+            {
+                Err(TranscriptionError::UnsupportedDevice(format!(
+                    "{name} (compila con --features cuda)"
+                )))
+            }
+        }
+        other => Err(TranscriptionError::UnsupportedDevice(other.to_string())),
+    }
+}
+
+/// Ventanas agrupadas por pasada en GPU.
+const GPU_BATCH_WINDOWS: usize = 8;
+
+/// Extrae la salida de una ventana concreta de un lote.
+fn take_batch(
+    output: &basic_pitch_model::ModelOutput,
+    index: usize,
+) -> Result<basic_pitch_model::ModelOutput, TranscriptionError> {
+    Ok(basic_pitch_model::ModelOutput {
+        note: take_batch_tensor(&output.note, index)?,
+        onset: take_batch_tensor(&output.onset, index)?,
+        contour: take_batch_tensor(&output.contour, index)?,
+    })
+}
+
+fn take_batch_tensor(tensor: &Tensor, index: usize) -> Result<Tensor, TranscriptionError> {
+    // Se conserva el eje de batch (tamano 1): la reconstruccion espera rango 3.
+    tensor.dims3()?;
+    Ok(tensor.narrow(0, index, 1)?)
+}
+
 fn a_vec(tensor: &Tensor) -> Result<Vec<f32>, TranscriptionError> {
     Ok(tensor.flatten_all()?.to_vec1::<f32>()?)
 }
 
-/// Convierte un tensor `(n_frames, n_freqs)` en filas.
-fn a_filas(tensor: &Tensor, n_freqs: usize) -> Result<Vec<Vec<f32>>, TranscriptionError> {
-    let datos = a_vec(tensor)?;
-    if n_freqs == 0 || (datos.len() / n_freqs) * n_freqs != datos.len() {
-        return Err(TranscriptionError::UnexpectedShape(format!(
-            "{} valores no forman filas de {n_freqs} columnas",
-            datos.len()
-        )));
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn el_nombre_cpu_es_la_cpu() {
+        assert!(matches!(parse_device("cpu"), Ok(Device::Cpu)));
     }
-    Ok(datos
-        .chunks_exact(n_freqs)
-        .map(|fila| fila.to_vec())
-        .collect())
+
+    #[test]
+    fn un_dispositivo_desconocido_es_un_error_claro() {
+        let error = parse_device("tpu").unwrap_err();
+        assert!(error.to_string().contains("tpu"));
+    }
+
+    #[cfg(not(feature = "cuda"))]
+    #[test]
+    fn cuda_sin_compilar_la_feature_explica_como_activarla() {
+        let error = parse_device("cuda").unwrap_err();
+        assert!(error.to_string().contains("--features cuda"));
+    }
 }

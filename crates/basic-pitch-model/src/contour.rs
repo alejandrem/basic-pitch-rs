@@ -20,8 +20,8 @@
 //! La capa comentada existe en el codigo original porque fue omitida
 //! accidentalmente durante el entrenamiento del modelo publicado.
 
+use crate::layers::sigmoid;
 use candle_core::{DType, Tensor};
-use candle_nn::ops::sigmoid;
 
 use crate::layers::{conv2d_same, same_padding2d};
 use crate::trace::{a_nhwc, ModelTrace};

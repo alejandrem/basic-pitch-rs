@@ -13,8 +13,8 @@
 //! `(batch, 1, 172, 88)` y se concatena con la rama de onsets para formar los
 //! **33** canales de entrada de la convolucion final de onsets.
 
+use crate::layers::sigmoid;
 use candle_core::Tensor;
-use candle_nn::ops::sigmoid;
 
 use crate::layers::{conv2d_same, same_padding2d};
 use crate::trace::{a_nhwc, ModelTrace};

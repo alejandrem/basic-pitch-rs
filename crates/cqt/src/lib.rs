@@ -137,7 +137,7 @@ pub mod transform;
 pub use batch_norm::{BatchNormError, BatchNormParams};
 pub use kernels::{CqtKernels, KernelsError};
 pub use normalization::{normalized_log, NormalizedLogError};
-pub use transform::{transform, TransformError};
+pub use transform::{transform, transform_batch_on, transform_on, TransformError};
 
 /// Error del frontend CQT.
 #[derive(Debug, thiserror::Error)]

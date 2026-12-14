@@ -89,6 +89,21 @@ impl Weights {
         Ok(Self { tensors })
     }
 
+    /// Copia todos los pesos a otro dispositivo.
+    pub fn to_device(&self, device: &Device) -> Result<Self, WeightsError> {
+        let mut tensors = HashMap::with_capacity(self.tensors.len());
+        for (name, tensor) in &self.tensors {
+            let moved = tensor
+                .to_device(device)
+                .map_err(|source| WeightsError::Candle {
+                    name: name.clone(),
+                    source,
+                })?;
+            tensors.insert(name.clone(), moved);
+        }
+        Ok(Self { tensors })
+    }
+
     /// Devuelve un tensor por su nombre.
     pub fn get(&self, name: &str) -> Option<&Tensor> {
         self.tensors.get(name)

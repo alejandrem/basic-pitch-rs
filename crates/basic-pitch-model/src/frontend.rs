@@ -31,7 +31,9 @@
 
 use std::path::Path;
 
-use basic_pitch_cqt::{kernels::CqtKernels, normalized_log, transform, BatchNormParams, CqtConfig};
+use basic_pitch_cqt::{
+    kernels::CqtKernels, normalized_log, transform_batch_on, BatchNormParams, CqtConfig,
+};
 use candle_core::{Device, Tensor};
 
 use crate::config::ModelConfig;
@@ -133,6 +135,18 @@ impl AcousticFrontend {
         config: &ModelConfig,
         weights: &Weights,
     ) -> Result<Self, FrontendError> {
+        Self::new_with_device(kernels, config, weights, Device::Cpu)
+    }
+
+    /// Construye el frontend en un dispositivo concreto (CPU, CUDA...).
+    pub fn new_with_device(
+        kernels: CqtKernels,
+        config: &ModelConfig,
+        weights: &Weights,
+        device: Device,
+    ) -> Result<Self, FrontendError> {
+        // Los kernels y la BatchNorm deben vivir donde se ejecuta la CQT.
+        let kernels = kernels.to_device(&device)?;
         // La BatchNorm inicial tiene un unico canal: sus cuatro parametros
         // son escalares.
         let gamma = weights.expect("batch_norm.input.gamma", &[1])?.clone();
@@ -150,7 +164,8 @@ impl AcousticFrontend {
             moving_mean,
             moving_variance,
             epsilon: config.batch_norm.epsilon,
-        };
+        }
+        .to_device(&device)?;
 
         let cqt_config = cqt_config_from_model(config)?;
 
@@ -161,13 +176,30 @@ impl AcousticFrontend {
             harmonics: config.harmonic_stacking.harmonics.clone(),
             bins_per_semitone: config.harmonic_stacking.bins_per_semitone,
             n_output_freqs: config.harmonic_stacking.n_output_freqs,
-            device: Device::Cpu,
+            device,
         })
     }
 
     /// Ejecuta el frontend y devuelve **todas** las etapas intermedias.
     pub fn stages(&self, samples: &[f32]) -> Result<FrontendStages, FrontendError> {
-        let cqt = transform(samples, &self.kernels, &self.cqt_config)?;
+        self.stages_batch(samples, 1)
+    }
+
+    /// Igual que [`Self::stages`] con varias ventanas a la vez.
+    ///
+    /// `samples` es la concatenacion de `batch` ventanas de igual longitud.
+    pub fn stages_batch(
+        &self,
+        samples: &[f32],
+        batch: usize,
+    ) -> Result<FrontendStages, FrontendError> {
+        let cqt = transform_batch_on(
+            samples,
+            batch,
+            &self.kernels,
+            &self.cqt_config,
+            &self.device,
+        )?;
         let normalized = normalized_log(&cqt)?;
         let batch_norm = self.batch_norm.normalize(&normalized)?;
 
@@ -196,6 +228,11 @@ impl AcousticFrontend {
     /// `BasicPitchModel::forward`.
     pub fn forward(&self, samples: &[f32]) -> Result<Tensor, FrontendError> {
         Ok(self.stages(samples)?.harmonic_stacking)
+    }
+
+    /// Igual que [`Self::forward`] con varias ventanas a la vez.
+    pub fn forward_batch(&self, samples: &[f32], batch: usize) -> Result<Tensor, FrontendError> {
+        Ok(self.stages_batch(samples, batch)?.harmonic_stacking)
     }
 
     /// Dispositivo de ejecucion.

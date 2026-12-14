@@ -44,6 +44,8 @@ jobs:
       - name: Instalar libsoxr (dependencia del sistema del remuestreo)
         run: sudo apt-get update && sudo apt-get install -y libsoxr-dev pkg-config
       - run: cargo test --workspace
+      - name: Equivalencia batch (camino GPU) en CPU
+        run: cargo test -p basic-pitch-cqt el_batch
       - name: Validacion de notas contra el upstream (vocadito_10)
         run: cargo test --release -p basic-pitch-transcription --test notes_reference
 

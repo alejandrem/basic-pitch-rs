@@ -170,6 +170,17 @@ pub fn conv2d_same(
     subsample_freq(&convolved, stride.1)
 }
 
+/// Sigmoid compatible con CPU y CUDA.
+///
+/// `candle_nn::ops::sigmoid` no tiene implementación CUDA en Candle 0.11, así
+/// que se compone con operaciones que sí están soportadas:
+/// `1 / (1 + exp(-x))`. Numéricamente coincide con la sigmoid habitual.
+pub fn sigmoid(x: &candle_core::Tensor) -> Result<candle_core::Tensor, candle_core::Error> {
+    let one = candle_core::Tensor::ones_like(x)?;
+    let denominator = x.neg()?.exp()?.add(&one)?;
+    one.div(&denominator)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

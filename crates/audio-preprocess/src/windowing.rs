@@ -90,7 +90,10 @@ impl AudioWindows {
     }
 
     /// Construye la ventana `index`.
-    fn window(&self, index: usize) -> Window {
+    ///
+    /// Es pública para poder procesar ventanas en paralelo sin materializar
+    /// antes todas en memoria.
+    pub fn window(&self, index: usize) -> Window {
         let offset = index * HOP_SIZE;
 
         // La ventana se extrae de la senal rellenada. La posicion en el audio

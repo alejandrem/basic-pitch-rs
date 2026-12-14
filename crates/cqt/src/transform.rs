@@ -113,7 +113,38 @@ pub fn transform(
     kernels: &CqtKernels,
     config: &CqtConfig,
 ) -> Result<Tensor, TransformError> {
+    transform_on(samples, kernels, config, &Device::Cpu)
+}
+
+/// Igual que [`transform`] pero ejecuta la transformada en `device`.
+///
+/// Los kernels deben estar ya en ese dispositivo (ver
+/// [`CqtKernels::to_device`]).
+pub fn transform_on(
+    samples: &[f32],
+    kernels: &CqtKernels,
+    config: &CqtConfig,
+    device: &Device,
+) -> Result<Tensor, TransformError> {
+    transform_batch_on(samples, 1, kernels, config, device)
+}
+
+/// Igual que [`transform_on`] pero con varias senales a la vez.
+///
+/// `samples` es la concatenacion de `batch` senales de igual longitud; la
+/// salida tiene forma `(batch, frames, n_bins)`. Agrupar ventanas amortiza los
+/// lanzamientos de kernels en GPU.
+pub fn transform_batch_on(
+    samples: &[f32],
+    batch: usize,
+    kernels: &CqtKernels,
+    config: &CqtConfig,
+    device: &Device,
+) -> Result<Tensor, TransformError> {
     if samples.is_empty() {
+        return Err(TransformError::EmptyInput);
+    }
+    if batch == 0 || samples.len() % batch != 0 {
         return Err(TransformError::EmptyInput);
     }
 
@@ -132,8 +163,6 @@ pub fn transform(
         });
     }
 
-    let device = Device::Cpu;
-
     // Pesos de las convoluciones, en el layout de Candle: (out, in, kernel).
     // Los kernels vienen en `[36, 1, 1, 256]`, que es el mismo layout con un
     // eje de tamano 1 de mas.
@@ -141,8 +170,8 @@ pub fn transform(
     let imag_w = kernels.imag.reshape((config.n_filters, 1, config.n_fft))?;
     let lowpass_w = kernels.lowpass_filter.reshape((1, 1, config.n_fft))?;
 
-    // La senal, en el layout (batch, canales, muestras).
-    let x = Tensor::from_slice(samples, (1, 1, samples.len()), &device)?;
+    // Las senales, en el layout (batch, canales, muestras).
+    let x = Tensor::from_slice(samples, (batch, 1, samples.len() / batch), device)?;
 
     let pad = config.n_fft / 2;
     let mut hop = config.hop_length;
@@ -348,5 +377,67 @@ mod tests {
             transform(&[], &kernels, &config()),
             Err(TransformError::EmptyInput)
         ));
+    }
+
+    fn kernels_con_valores() -> CqtKernels {
+        let device = Device::Cpu;
+        let values = |n: usize, seed: f32| -> Vec<f32> {
+            (0..n)
+                .map(|i| ((i as f32 + seed) % 11.0 - 5.0) / 11.0)
+                .collect()
+        };
+        CqtKernels {
+            real: Tensor::from_vec(values(36 * 256, 1.0), (36, 1, 1, 256), &device).unwrap(),
+            imag: Tensor::from_vec(values(36 * 256, 2.0), (36, 1, 1, 256), &device).unwrap(),
+            lowpass_filter: Tensor::from_vec(values(256, 3.0), (1, 1, 1, 256), &device).unwrap(),
+            lengths_sqrt: Tensor::ones((309, 1, 1), DType::F32, &device).unwrap(),
+            conv_bias: Tensor::zeros(36, DType::F32, &device).unwrap(),
+        }
+    }
+
+    #[test]
+    fn el_batch_equivale_a_procesar_una_a_una() {
+        let kernels = kernels_con_valores();
+        let config = config();
+        // La misma longitud que una ventana real: tras 8 submuestreos la
+        // señal más pequeña sigue siendo mayor que el relleno reflectante.
+        let half = 43_844usize;
+        let samples: Vec<f32> = (0..half * 2).map(|i| ((i as f32) * 0.01).sin()).collect();
+
+        let batched = transform_batch_on(&samples, 2, &kernels, &config, &Device::Cpu).unwrap();
+        assert_eq!(batched.dims3().unwrap().0, 2);
+
+        for index in 0..2 {
+            let single = transform_on(
+                &samples[index * half..(index + 1) * half],
+                &kernels,
+                &config,
+                &Device::Cpu,
+            )
+            .unwrap();
+            let row = batched.narrow(0, index, 1).unwrap();
+            let diff = row
+                .sub(&single)
+                .unwrap()
+                .abs()
+                .unwrap()
+                .max_all()
+                .unwrap()
+                .to_scalar::<f32>()
+                .unwrap();
+            let scale = single
+                .abs()
+                .unwrap()
+                .max_all()
+                .unwrap()
+                .to_scalar::<f32>()
+                .unwrap();
+            // La diferencia es solo redondeo de float32 al cambiar el orden de
+            // las reducciones con batch; se compara en relativo.
+            assert!(
+                diff <= scale * 1e-5,
+                "ventana {index}: diferencia {diff} sobre escala {scale}"
+            );
+        }
     }
 }

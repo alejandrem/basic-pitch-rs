@@ -62,6 +62,17 @@ pub struct BatchNormParams {
 }
 
 impl BatchNormParams {
+    /// Copia los parámetros a otro dispositivo.
+    pub fn to_device(&self, device: &candle_core::Device) -> Result<Self, candle_core::Error> {
+        Ok(Self {
+            gamma: self.gamma.to_device(device)?,
+            beta: self.beta.to_device(device)?,
+            moving_mean: self.moving_mean.to_device(device)?,
+            moving_variance: self.moving_variance.to_device(device)?,
+            epsilon: self.epsilon,
+        })
+    }
+
     /// Normaliza un tensor `(batch, tiempo, frecuencia)`.
     ///
     /// Los cuatro parametros son escalares (longitud 1), de modo que el

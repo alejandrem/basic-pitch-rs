@@ -168,7 +168,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 - `Transcriber::load` carga el modelo **una sola vez** y se reutiliza para varios archivos.
 - El crate raíz (`basic_pitch_rs`) reexporta `Transcriber`, `TranscriptionResult`, `TranscriptionError`, `InferenceConfig`, `NoteDetectionConfig` y `NoteEvent`, para no tener que depender de los crates internos.
 - Los umbrales se ajustan en `transcriptor.config.note_detection` (`onset_threshold`, `frame_threshold`, `minimum_note_length_ms`, ...); el CLI es una capa fina sobre esa misma configuración.
-- `load_with_device(...)` mantiene la firma estable; la implementación actual es CPU-only y devuelve `TranscriptionError::UnsupportedDevice` si se pide otro dispositivo.
+- `load_with_device(...)` acepta un dispositivo de Candle. `BASIC_PITCH_DEVICE` (`cpu`, `cuda`, `cuda:0`) elige el dispositivo al cargar; CUDA requiere compilar con `--features cuda`.
 - `TranscriptionResult` expone `notes`, `midi_data` y `duration_seconds`.
 - Errores tipados (`TranscriptionError`): audio, remuestreo, modelo, frontend, Candle, reconstrucción, E/S y MIDI.
 
@@ -188,6 +188,34 @@ Línea base medida con `cargo bench -p basic-pitch-transcription` sobre
 
 El cuello de botella es el frontend acústico y la red neuronal, no el audio.
 Detalle completo en [`docs/baseline-rendimiento.md`](docs/baseline-rendimiento.md).
+
+Las ventanas son independientes y se procesan en paralelo en CPU (Rayon), en
+tandas del tamaño del pool para no acumular salidas. En GPU se agrupan varias
+ventanas por pasada (`GPU_BATCH_WINDOWS`) para amortizar los lanzamientos de
+kernels.
+
+Medido en una RTX 4050 Laptop con `vocadito_10.wav` (9,1 s, 6 ventanas),
+release:
+
+| Configuración | Mediana |
+|---|---:|
+| CPU, 1 hilo | ~3.900 ms |
+| CPU, paralelo (12 núcleos) | ~690 ms |
+| GPU CUDA (RTX 4050) | ~500 ms |
+
+Las tres salidas MIDI son **idénticas** (mismo SHA-256). Con este modelo
+pequeño la GPU gana ~1,4× frente al CPU paralelo; el paralelismo de CPU es la
+mayor mejora (≈7×). Para acelerar con una GPU NVIDIA:
+
+```bash
+cargo run --release --features cuda -- transcribe cancion.mp3 -o cancion.mid
+# o eligiendo el dispositivo en tiempo de ejecución:
+BASIC_PITCH_DEVICE=cuda cargo run --release --features cuda -- transcribe cancion.mp3
+```
+
+Requiere el toolkit de CUDA (probado con 13.4, la última que soporta
+`cudarc 0.19`) y, en Windows con MSVC, `CL=/Zc:preprocessor` al compilar.
+Sin CUDA, la compilación por defecto (CPU) sigue funcionando igual.
 
 ---
 
@@ -286,7 +314,8 @@ hashes.
 - **Melodia crece más que linealmente con la duración:** 535 ms para 4 min de
   audio frente a 20 ms sin Melodia. Para una canción es una fracción pequeña
   del tiempo total, pero el crecimiento es casi cuadrático.
-- **Solo CPU.**
+- **CPU por defecto.** La GPU (CUDA) es opcional y requiere compilar con
+  `--features cuda` y el toolkit de CUDA.
 - **Dependencia del sistema:** `libsoxr` (ver Requisitos).
 
 ---

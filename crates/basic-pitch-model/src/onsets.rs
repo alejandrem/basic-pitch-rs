@@ -29,8 +29,8 @@
 //! Confirmacion independiente en el ONNX oficial: el kernel de esta
 //! convoluion final es `const_fold_opt__680` con dimensiones `[1, 33, 3, 3]`.
 
+use crate::layers::sigmoid;
 use candle_core::Tensor;
-use candle_nn::ops::sigmoid;
 
 use crate::contour::batch_norm;
 use crate::layers::{conv2d_same, same_padding2d};

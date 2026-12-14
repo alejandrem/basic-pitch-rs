@@ -119,8 +119,19 @@ impl From<basic_pitch_cqt::KernelsError> for ModelError {
 /// - `model.safetensors`: los 24 tensores del modelo.
 /// - `cqt_kernels.safetensors`: los 5 tensores deterministas de la CQT.
 pub fn load_model(dir: &Path) -> Result<BasicPitchModel, ModelError> {
+    load_model_with_device(dir, candle_core::Device::Cpu)
+}
+
+/// Igual que [`load_model`], pero en el dispositivo indicado.
+///
+/// Para usar CUDA hay que compilar con `--features cuda` (ver el README) y
+/// tener una GPU NVIDIA con el toolkit de CUDA disponible.
+pub fn load_model_with_device(
+    dir: &Path,
+    device: candle_core::Device,
+) -> Result<BasicPitchModel, ModelError> {
     let config = ModelConfig::load(&dir.join("model_config.json")).map_err(ModelError::Config)?;
     let weights = Weights::load(&dir.join("model.safetensors"))?;
     let kernels = basic_pitch_cqt::CqtKernels::load(&dir.join("cqt_kernels.safetensors"))?;
-    BasicPitchModel::new(config, weights, kernels)
+    BasicPitchModel::new_with_device(config, weights, kernels, device)
 }

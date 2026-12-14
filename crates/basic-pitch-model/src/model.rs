@@ -75,21 +75,36 @@ pub struct BasicPitchModel {
 
 impl BasicPitchModel {
     /// Construye el modelo a partir de la configuracion, los pesos y los
-    /// kernels de la CQT.
+    /// kernels de la CQT, en CPU.
     pub fn new(
         config: ModelConfig,
         weights: Weights,
         kernels: CqtKernels,
     ) -> Result<Self, ModelError> {
+        Self::new_with_device(config, weights, kernels, Device::Cpu)
+    }
+
+    /// Construye el modelo en un dispositivo concreto (CPU, CUDA...).
+    ///
+    /// Pesos, kernels y parámetros de normalización se copian al dispositivo
+    /// antes de construir las ramas, para que toda la inferencia ocurra allí.
+    pub fn new_with_device(
+        config: ModelConfig,
+        weights: Weights,
+        kernels: CqtKernels,
+        device: Device,
+    ) -> Result<Self, ModelError> {
         config.validate().map_err(ModelError::Config)?;
-        let frontend = AcousticFrontend::new(kernels, &config, &weights)?;
+        let weights = weights.to_device(&device)?;
+        let frontend =
+            AcousticFrontend::new_with_device(kernels, &config, &weights, device.clone())?;
         Ok(Self {
             contour: ContourBranch::from_weights(&weights)?,
             notes: NotesBranch::from_weights(&weights)?,
             onsets: OnsetBranch::from_weights(&weights)?,
             config,
             frontend,
-            device: Device::Cpu,
+            device,
         })
     }
 

@@ -119,7 +119,9 @@ impl Default for PitchBendEstimator {
 impl PitchBendEstimator {
     /// Estima el pitch bend de una nota a partir de la matriz de contornos.
     ///
-    /// `contours` es la matriz `(n_frames, 264)`.
+    /// `contours` es la matriz `(n_frames, n_freqs)` en orden row-major y
+    /// `n_freqs` su número de columnas (264). Recibir la matriz plana evita
+    /// alocar un `Vec` por frame.
     /// `start_idx` y `end_idx` son indices de frame.
     /// `pitch_midi` es la nota del evento.
     ///
@@ -127,12 +129,13 @@ impl PitchBendEstimator {
     /// semitono, uno por frame del intervalo.
     pub fn estimate(
         &self,
-        contours: &[Vec<f32>],
+        contours: &[f32],
+        n_freqs: usize,
         start_idx: usize,
         end_idx: usize,
         pitch_midi: u8,
     ) -> Vec<i16> {
-        if end_idx <= start_idx || contours.is_empty() {
+        if end_idx <= start_idx || n_freqs == 0 || contours.len() < n_freqs {
             return Vec::new();
         }
 
@@ -170,7 +173,7 @@ impl PitchBendEstimator {
         debug_assert_eq!(gaussiana.len(), freq_end - freq_start);
 
         let mut bends = Vec::with_capacity(end_idx - start_idx);
-        for row in contours.iter().take(end_idx).skip(start_idx) {
+        for row in contours.chunks_exact(n_freqs).take(end_idx).skip(start_idx) {
             // El maximo de la fila ponderada. `np.argmax` devuelve el
             // PRIMER maximo, asi que los empates se resuelven igual que
             // en NumPy (comparacion estricta).
@@ -259,14 +262,14 @@ mod tests {
 
     #[test]
     fn una_nota_central_localiza_su_propio_bin() {
-        let mut contours = vec![vec![0.0f32; 264]; 4];
+        let mut contours = vec![0.0f32; 4 * 264];
         // La nota MIDI 60 (C4) esta en el bin 3 * (60 - 21) = 117.
         let bin = midi_pitch_to_contour_bin(60) as usize;
-        for row in &mut contours {
-            row[bin] = 1.0;
+        for frame in 0..4 {
+            contours[frame * 264 + bin] = 1.0;
         }
         let estimator = PitchBendEstimator::default();
-        let bends = estimator.estimate(&contours, 0, 4, 60);
+        let bends = estimator.estimate(&contours, 264, 0, 4, 60);
         assert_eq!(bends.len(), 4);
         assert!(bends.iter().all(|b| b.abs() <= 1), "bends: {bends:?}");
     }

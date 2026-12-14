@@ -65,6 +65,17 @@ pub struct CqtKernels {
 }
 
 impl CqtKernels {
+    /// Copia los kernels a otro dispositivo (por ejemplo, CUDA).
+    pub fn to_device(&self, device: &Device) -> Result<Self, candle_core::Error> {
+        Ok(Self {
+            real: self.real.to_device(device)?,
+            imag: self.imag.to_device(device)?,
+            lowpass_filter: self.lowpass_filter.to_device(device)?,
+            lengths_sqrt: self.lengths_sqrt.to_device(device)?,
+            conv_bias: self.conv_bias.to_device(device)?,
+        })
+    }
+
     /// Carga los kernels desde un archivo Safetensors.
     pub fn load(path: &Path) -> Result<Self, KernelsError> {
         let data = std::fs::read(path)?;

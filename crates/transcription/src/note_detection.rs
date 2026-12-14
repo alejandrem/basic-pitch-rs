@@ -311,22 +311,30 @@ pub fn output_to_notes_polyphonic(
         return Vec::new();
     }
 
-    let mut frames = frames.to_vec();
     let mut onsets = onsets.to_vec();
 
-    // 1. Restricciones de frecuencia.
-    constrain_frequency(
-        &mut onsets,
-        &mut frames,
-        n_frames,
-        n_freqs,
-        config.min_freq,
-        config.max_freq,
-    );
+    // 1. Restricciones de frecuencia. Solo hace falta copiar `frames` si hay
+    // límites que aplicar: con los valores por defecto no cambia nada.
+    let mut frames_owned = if config.min_freq.is_some() || config.max_freq.is_some() {
+        Some(frames.to_vec())
+    } else {
+        None
+    };
+    if let Some(frames) = frames_owned.as_mut() {
+        constrain_frequency(
+            &mut onsets,
+            frames,
+            n_frames,
+            n_freqs,
+            config.min_freq,
+            config.max_freq,
+        );
+    }
+    let frames: &[f32] = frames_owned.as_deref().unwrap_or(frames);
 
     // 2. Onsets inferidos de los cambios de frame.
     if config.infer_onsets {
-        onsets = get_infered_onsets(&onsets, &frames, n_frames, n_freqs, 2);
+        onsets = get_infered_onsets(&onsets, frames, n_frames, n_freqs, 2);
     }
 
     // 3. Maximos locales de los onsets, a lo largo del tiempo.
@@ -354,7 +362,7 @@ pub fn output_to_notes_polyphonic(
     onset_idx.reverse();
 
     // 4. Energia restante: la que todavia no se ha atribuido a ninguna nota.
-    let mut remaining_energy = frames.clone();
+    let mut remaining_energy = frames.to_vec();
     let mut notes: Vec<RawNote> = Vec::new();
     let min_note_len = config.min_note_len_frames();
 
@@ -386,7 +394,7 @@ pub fn output_to_notes_polyphonic(
         // Consumir la energia de la banda y de las vecinas.
         consume_energy(&mut remaining_energy, n_freqs, start, i, freq);
 
-        let amplitude = mean_column(&frames, n_freqs, start, i, freq);
+        let amplitude = mean_column(frames, n_freqs, start, i, freq);
         notes.push(RawNote {
             start_frame: start,
             end_frame: i,
@@ -466,7 +474,7 @@ pub fn output_to_notes_polyphonic(
                 continue;
             }
 
-            let amplitude = mean_column(&frames, n_freqs, i_start, i_end, freq);
+            let amplitude = mean_column(frames, n_freqs, i_start, i_end, freq);
             notes.push(RawNote {
                 start_frame: i_start,
                 end_frame: i_end,

@@ -20,6 +20,7 @@ serde.workspace = true
 serde_json.workspace = true
 thiserror.workspace = true
 tracing.workspace = true
+rayon.workspace = true
 
 [dev-dependencies]
 # Solo para tests: leer los .npy de la referencia y cargar el modelo.
@@ -33,6 +34,11 @@ criterion = { version = "0.5", features = ["html_reports"] }
 basic-pitch-validation.workspace = true
 serde_json.workspace = true
 tempfile.workspace = true
+
+[features]
+default = []
+# Acelera la inferencia en GPU NVIDIA (Candle). Requiere CUDA al compilar.
+cuda = ["basic-pitch-model/cuda", "candle-core/cuda"]
 
 [[bench]]
 name = "transcripcion"

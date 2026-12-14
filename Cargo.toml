@@ -24,7 +24,6 @@ license = "Apache-2.0"
 [workspace.dependencies]
 # --- Tensores y red -------------------------------------------------------
 candle-core = "0.11"
-candle-nn = "0.11"
 
 # --- Pesos ----------------------------------------------------------------
 safetensors = "0.8"
@@ -41,12 +40,14 @@ midly = "0.5"
 # --- Utilidades -----------------------------------------------------------
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
-anyhow = "1"
 thiserror = "2"
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 tempfile = "3"
 clap = { version = "4.5", features = ["derive"] }
+# Paraleliza ventanas independientes de la inferencia (ya venía como
+# dependencia transitiva de Candle, así que no añade compilación nueva).
+rayon = "1"
 
 # --- Crates internos ------------------------------------------------------
 basic-pitch-audio-io = { path = "crates/audio-io" }
@@ -72,11 +73,15 @@ basic-pitch-model.workspace = true
 basic-pitch-audio-preprocess.workspace = true
 basic-pitch-cqt.workspace = true
 basic-pitch-midi-io.workspace = true
-anyhow.workspace = true
 tracing.workspace = true
 tracing-subscriber.workspace = true
 serde_json.workspace = true
 clap.workspace = true
+
+[features]
+default = []
+# Inferencia en GPU NVIDIA. Requiere el toolkit de CUDA al compilar.
+cuda = ["basic-pitch-transcription/cuda"]
 
 # Fachada de biblioteca: reexporta la API principal para quien dependa de este
 # crate en lugar de `basic-pitch-transcription`. El nombre evita colisionar con
